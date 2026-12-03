@@ -7,6 +7,7 @@ pypdf rejected, and produced a third of the text (no layout padding).
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -18,10 +19,11 @@ def main():
     parser = sys.argv[3] if len(sys.argv) > 3 else "pdfium"
     # Layout models (Docling) need far more memory and CPU than PDFium.
     # Docling also writes its layout and table models to the cache on first use.
+    # RLIMIT_CPU counts every thread, and Docling runs one per core.
     memory, cpu, files = (
         (2 * 1024**3, 120, 64 * 1024**2)
         if parser == "pdfium"
-        else (12 * 1024**3, 3600, 4 * 1024**3)
+        else (12 * 1024**3, 3600 * (os.cpu_count() or 1), 4 * 1024**3)
     )
     try:
         import resource

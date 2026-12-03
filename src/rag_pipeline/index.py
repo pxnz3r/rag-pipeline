@@ -71,7 +71,9 @@ def _parse(paths, root, existing, parser="pdfium"):
     and with each other. The window bounds how many parsed documents wait in
     memory; an error cancels the queued work and surfaces in order.
     """
-    workers = min(8, os.cpu_count() or 1)
+    # Docling already uses every core and holds gigabytes of layout models per
+    # process; concurrent workers only contend and run out of CPU budget.
+    workers = 1 if parser == "docling" else min(8, os.cpu_count() or 1)
     pool = ThreadPoolExecutor(workers, thread_name_prefix="rag-parse")
     pending = deque()
     try:
