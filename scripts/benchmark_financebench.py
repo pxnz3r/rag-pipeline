@@ -30,7 +30,7 @@ def main():
     parser.add_argument("data", type=Path)
     parser.add_argument("--preset", default="lexical")
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--parser", default="pypdf")
+    parser.add_argument("--parser", default="pdfium", choices=["pdfium", "docling"])
     parser.add_argument("-k", type=int, default=10)
     parser.add_argument("--option", action="append", default=[])
     parser.add_argument("--output", type=Path)
@@ -53,7 +53,7 @@ def main():
     args.work.mkdir(parents=True, exist_ok=True)
     with Index(path, embedder, reranker) as index:
         started = time.perf_counter()
-        stats = index.ingest(args.data / "corpus")
+        stats = index.ingest(args.data / "corpus", parser=args.parser)
         ingest_seconds = time.perf_counter() - started
         for scope in ("shared", "document"):
             found, reciprocal, samples, per_question = 0, 0.0, [], []
