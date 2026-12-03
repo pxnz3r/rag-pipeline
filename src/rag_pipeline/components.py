@@ -251,6 +251,14 @@ BUILTIN = (
     + LLAMA
     + [
         Component(
+            "embeddinggemma",
+            "encoder",
+            _onnx("EmbeddingGemma"),
+            _all(_needs_models, _memory(8)),
+            "EmbeddingGemma-300M int8, 768d; best measured local quality, "
+            "2.8x slower indexing than arctic-m; Gemma terms of use",
+        ),
+        Component(
             "arctic-m",
             "encoder",
             _onnx("ArcticM"),
@@ -290,6 +298,7 @@ PROFILES = {
             "voyage",
             "gemini-embedding",
             "qwen3-embedding",
+            "embeddinggemma",
             "arctic-m",
             "bge-small",
             "none",

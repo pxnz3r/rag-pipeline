@@ -70,6 +70,7 @@ pip install -e '.[models]'
 rag-pipeline --preset hybrid ingest data
 rag-pipeline --preset hybrid search "Which obligations survive termination?"
 rag-pipeline --preset rerank search "How much did sales increase?"   # slower, more precise
+# --preset quality: EmbeddingGemma, best measured retrieval, slower to index
 ```
 
 | Preset | What runs | Use it for |

@@ -52,10 +52,10 @@ Hybrid, relative-score fusion, against the `hybrid` preset's arctic-embed-m at w
 | Dense weight | SciFact | NFCorpus | FinQA R@5 | CUAD char R | FiQA |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | arctic-embed-m, 0.6 (`hybrid`) | 0.7443 | 0.3664 | 76.11% | 63.72% | 0.3947 |
-| EmbeddingGemma, 0.5 | 0.7790 | 0.3843 | 76.62% | 65.32% | not measured |
-| EmbeddingGemma, 0.6 | 0.7921 | 0.3932 | 76.11% | 63.03% | not measured |
+| EmbeddingGemma, 0.5 | 0.7790 | 0.3843 | 76.62% | 65.32% | 0.4238 |
+| EmbeddingGemma, 0.6 (`quality`) | 0.7921 | 0.3932 | 76.11% | 63.03% | 0.4586 |
 
-At weight 0.5 it beats `hybrid` on all four measured sets. FiQA (82,740 chunks) did not finish indexing inside the 2-hour job limit: EmbeddingGemma encodes under 12 chunks/s here against arctic-embed-m's 27, and queries took about 240 ms against 70 ms. The preset stays arctic-embed-m until FiQA is measured.
+FiQA (82,740 chunks) was indexed in three incremental slices to fit the 2-hour job limit, at 9.6 chunks/s against arctic-embed-m's 27. Its hybrid queries took 303 ms median and 372 ms p95, against about 70 ms. At weight 0.6, EmbeddingGemma wins three sets by 2.7 to 6.4 points, ties FinQA and loses 0.7 points of CUAD clause recall. It ships as the `quality` preset and leads the local encoders in the workstation and server profiles. `hybrid` keeps arctic-embed-m, so existing indexes keep their encoder, and so do laptops, where the indexing time and query latency cost more. EmbeddingGemma's weights are under Google's Gemma terms, not an open-source licence.
 
 ## LLM chunk context (`--enrich`)
 

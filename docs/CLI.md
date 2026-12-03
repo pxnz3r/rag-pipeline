@@ -28,7 +28,7 @@ Settings read from the environment: hosted keys (`ANTHROPIC_API_KEY`, `OPENAI_AP
 
 ## Commands
 
-Global `--index PATH` defaults to `processed_data/index.sqlite`. `--preset NAME` picks a measured stack in one word: `lexical` (BM25, no models), `fast` (bge-small int8 hybrid), `hybrid` (arctic-embed-m int8 hybrid, the best route measured) or `rerank` (`hybrid` plus a gte-reranker cross-encoder over the top 20 chunks, seconds per query on CPU). Use the same preset for `ingest` and queries. `--config FILE` selects explicit providers and search/answer budgets; its sections replace the preset's sections of the same name. No model is selected unless a preset or provider is named.
+Global `--index PATH` defaults to `processed_data/index.sqlite`. `--preset NAME` picks a measured stack in one word: `lexical` (BM25, no models), `fast` (bge-small int8 hybrid), `hybrid` (arctic-embed-m int8 hybrid), `quality` (EmbeddingGemma-300M int8 hybrid: the best measured retrieval, at 2.8x the indexing time, about 300 ms per query on 4 CPU cores, and Google's Gemma terms of use) or `rerank` (`hybrid` plus a gte-reranker cross-encoder over the top 20 chunks, seconds per query on CPU). Use the same preset for `ingest` and queries. `--config FILE` selects explicit providers and search/answer budgets; its sections replace the preset's sections of the same name. No model is selected unless a preset or provider is named.
 
 ```bash
 rag-pipeline --preset hybrid ingest data

@@ -1,6 +1,6 @@
 # Explicit pipeline configuration
 
-The pipeline does not choose an embedding, reranking or generation model unless you name one. `--preset lexical|fast|hybrid|rerank` (or `rag_pipeline.preset(name)`) is the one-word way to name a measured stack; each preset is an ordinary configuration in `rag_pipeline/presets.py`, and a `--config` file's sections replace the preset's sections of the same name. Core search defaults to lexical.
+The pipeline does not choose an embedding, reranking or generation model unless you name one. `--preset lexical|fast|hybrid|quality|rerank` (or `rag_pipeline.preset(name)`) is the one-word way to name a measured stack; each preset is an ordinary configuration in `rag_pipeline/presets.py`, and a `--config` file's sections replace the preset's sections of the same name. Core search defaults to lexical.
 
 | Preset | Encoder | Reranker | Search |
 | --- | --- | --- | --- |

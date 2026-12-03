@@ -26,6 +26,11 @@ PRESETS = {
     "fast": {"embedding": _python("BGESmall"), "search": dict(_FUSION)},
     # arctic-embed-m int8 + BM25, relative-score fusion weighted 0.6 to dense.
     "hybrid": {"embedding": _python("ArcticM"), "search": dict(_FUSION)},
+    # EmbeddingGemma-300M int8 + BM25 at 0.6: best measured local quality
+    # (SciFact +4.8, NFCorpus +2.7, FiQA +6.4 NDCG points over "hybrid"; FinQA
+    # tied; CUAD -0.7), at 2.8x the indexing time and about 300 ms per query.
+    # Weights are under Google's Gemma terms, not an open-source licence.
+    "quality": {"embedding": _python("EmbeddingGemma"), "search": dict(_FUSION)},
     # "hybrid", then a gte-reranker cross-encoder over the top 20 chunks.
     # Seconds per query on CPU: worth it when precision matters more than time.
     "rerank": {

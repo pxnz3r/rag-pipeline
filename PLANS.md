@@ -115,7 +115,7 @@ Numbers are in [testing](docs/TESTING.md). A check that was not met says so here
 | --- | --- | --- |
 | 0 Eval matrix | FinanceBench prep, page recall per preset, answer runner (numeric match, optional judge) | Met for page recall and for local Qwen3.5-4B answers. Not met: hosted chat model (no keys here), LegalBench-RAG, MIRAGE |
 | 1 Resolver | `capabilities`, `components`, `doctor`, plan stored per index, ONNX provider selection | Met on CPU. No GPU run |
-| 2 Model tiers | Hosted adapters (Voyage, Gemini, Cohere, zerank, Claude, OpenAI), llama-server encoder/reranker/chat, EmbeddingGemma | EmbeddingGemma measured on all five retrieval sets. Hosted tiers tested offline only (no keys). Qwen3 tiers not measured |
+| 2 Model tiers | Hosted adapters (Voyage, Gemini, Cohere, zerank, Claude, OpenAI), llama-server encoder/reranker/chat, EmbeddingGemma | EmbeddingGemma measured on all five retrieval sets and shipped as `--preset quality` (wins three, ties FinQA, CUAD -0.7). Hosted tiers tested offline only (no keys). Qwen3 tiers not measured |
 | 3 Parsing | PDFium (all 84 filings ingest, 16x faster), Docling tier, SEC XBRL facts | PDFium measured. Docling not measured on recall: 0.2 pages/s here, about 17 hours for FinanceBench |
 | 4 Enrichment | `ChatEnricher`, hash cache, `benchmark_enrich.py` | CUAD hybrid span recall +2.0 points, lexical flat, 12.3 s per chunk locally. FinanceBench and BEIR not measured |
 | 5 Agent | `ask --agent`, recoverable tool errors, budgets, citations tool | Not met at the 4B tier: 4/10, same as single shot. Hosted and 9B tiers not run |
