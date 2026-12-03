@@ -107,6 +107,25 @@ Each phase leaves the app working, lands as its own PR, and closes on its check.
 8. **Visual channel.** ColQwen page retrieval on GPU tiers. Check: gains on ViDoRe and FinanceBench chart questions, or recorded as not adopted.
 9. **Trials.** SPLADE-v3 sparse channel, late chunking, LLM listwise rerank. Check: adopted only where the matrix improves on balance.
 
+## Status after the 0.8 build (CPU-only machine: 4 vCPU, 15 GiB)
+
+Numbers are in [testing](docs/TESTING.md). A check that was not met says so here.
+
+| Phase | Built | Check |
+| --- | --- | --- |
+| 0 Eval matrix | FinanceBench prep, page recall per preset, answer runner (numeric match, optional judge) | Met for page recall and for local Qwen3.5-4B answers. Not met: hosted chat model (no keys here), LegalBench-RAG, MIRAGE |
+| 1 Resolver | `capabilities`, `components`, `doctor`, plan stored per index, ONNX provider selection | Met on CPU. No GPU run |
+| 2 Model tiers | Hosted adapters (Voyage, Gemini, Cohere, zerank, Claude, OpenAI), llama-server encoder/reranker/chat, EmbeddingGemma | EmbeddingGemma measured on all five retrieval sets. Hosted tiers tested offline only (no keys). Qwen3 tiers not measured |
+| 3 Parsing | PDFium (all 84 filings ingest, 16x faster), Docling tier, SEC XBRL facts | PDFium measured. Docling not measured on recall: 0.2 pages/s here, about 17 hours for FinanceBench |
+| 4 Enrichment | `ChatEnricher`, hash cache, `benchmark_enrich.py` | CUAD hybrid span recall +2.0 points, lexical flat, 12.3 s per chunk locally. FinanceBench and BEIR not measured |
+| 5 Agent | `ask --agent`, recoverable tool errors, budgets, citations tool | Not met at the 4B tier: 4/10, same as single shot. Hosted and 9B tiers not run |
+| 6 Server | HTTP and MCP servers, Postgres store with row-level security and SQL BM25, audit log | Tenant isolation tested on real Postgres. The 1M-chunk latency target was not measured; no usearch sidecar |
+| 7 Domain packs | finance, law, healthcare (local-only), trading (`as_of`) | No-look-ahead test passes. Per-pack eval gains not measured |
+| 8 Visual | Not built | Blocked: no GPU |
+| 9 Trials | Learned sparse trial script | Sparse not adopted (+0.006/+0.0005 as a third channel). Late chunking and listwise rerank not tried |
+
+Next, in order: a hosted chat model on FinanceBench answers (the biggest expected gain, since the 4B model fails on choosing the right figure, not on retrieval); LegalBench-RAG; Docling on a GPU or a faster machine; a GPU run of the resolver.
+
 ## Cost and privacy
 
 Hosted tiers send text to the vendor and cost per token; they run only where the collection allows it. GPU tiers need the hardware. Enrichment costs one LLM call per chunk at ingest, cached. `doctor` and every answer state which of these were used.
