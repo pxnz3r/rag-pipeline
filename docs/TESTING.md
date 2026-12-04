@@ -95,7 +95,14 @@ Over the 84 filings, measured with `scripts/compare_pdf_extraction.py` (gold evi
 | pypdf plain | 0 after decrypting | 612 | 40.7 M chars | 99.61% |
 | PDFium (now) | 0 | 48 | 40.0 M chars | 99.88% |
 
-Docling (`--parser docling`) turned the 160-page 3M 2018 10-K into Markdown tables with rows and columns intact, at about 0.2 pages/s on this contended machine against about 100 pages/s for PDFium. A full FinanceBench comparison would take about 17 hours here, so its retrieval effect is not measured yet.
+Docling (`--parser docling`) turns filings into Markdown tables with rows and columns intact. A full FinanceBench comparison would take about 17 hours here, so it ran on the four filings behind the first 10 questions (3M 2018 and 2022 10-K, 3M 2023 Q2 10-Q, Activision Blizzard 2019 10-K), with the `hybrid` preset:
+
+| Parser | Chunks | Ingest | Recall@10, 4 filings | Recall@10, own filing | MRR, own filing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PDFium | 3,533 | 98 s | 40% | 50% | 0.206 |
+| Docling | 3,857 | 1,571 s | 50% | 50% | 0.273 |
+
+Docling found one more gold page across filings and ranked gold pages higher, at 16x the indexing time. With 10 questions that is one question, so PDFium stays the default and Docling stays opt-in for collections where tables matter and indexing time doesn't. The first run failed on the 10-Ks: ingest parsed several PDFs at once, and each multi-threaded Docling process hit its CPU-seconds limit. Docling now parses one PDF at a time, and its limit scales with the core count. Rows: `financebench-parsers-4-filings.jsonl`.
 
 # Validation — unreleased (0.7)
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- PDFs parse with PDFium (pypdfium2) instead of pypdf: 41 of 84 FinanceBench filings failed before (owner-password encryption, oversized layout text, NUL characters); all now ingest, 16x faster, with more gold evidence numbers kept. `ingest --parser docling` adds Docling's Markdown tables and headings. Indexes rebuild once (extraction signature v5).
+- PDFs parse with PDFium (pypdfium2) instead of pypdf: 41 of 84 FinanceBench filings failed before (owner-password encryption, oversized layout text, NUL characters); all now ingest, 16x faster, with more gold evidence numbers kept. `ingest --parser docling` adds Docling's Markdown tables and headings, parsing one PDF at a time (on 4 FinanceBench filings: one more gold page found in 10 questions, at 16x the indexing time). Indexes rebuild once (extraction signature v5).
 - `--profile auto|laptop|workstation|server` and `doctor`: per-stage capability tiers from hosted services and llama-server down to local ONNX and BM25, with the plan recorded in the index and the encoder pinned.
 - Hosted adapters: Voyage 4 Large, Gemini Embedding, Cohere Rerank 4 Pro, zerank-2, Claude (official SDK, `anthropic` extra), OpenAI and Gemini chat; llama-server components for encoder, reranker and chat.
 - `serve`: HTTP API with one index per tenant, bearer keys, admin-only ingest and an audit log. `mcp`: read-only MCP tools for agents (`mcp` extra).
