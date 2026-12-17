@@ -44,6 +44,6 @@ llama-server keeps up to 8 GiB of past prompts in host RAM by default (`--cache-
 
 ## Automation
 
-Dependabot pip/Actions version PR limits remain zero. CI has only read permissions and cannot write branches. Automatic security updates are a separate GitHub setting: the integration previously returned HTTP 403, so it remains unverified. If those branches recur, the owner can change **Settings → Advanced Security → Dependabot → security updates**. Do not disable CI or advisories to stop version branches. Upgrade dependencies manually, audit resolved extras, run tests and merge only after `test-and-audit` passes.
+Dependabot is off: the repository has no `.github/dependabot.yml`, and Dependabot security updates are disabled in repository settings. CI has only read permissions and cannot write branches. `pip-audit` in `test-and-audit` still reports vulnerable dependencies. Upgrade dependencies manually, audit resolved extras, run tests and merge only after `test-and-audit` passes.
 
 0.5 removes implicit provider/model choices; see [configuration](CONFIGURATION.md). Staging uses additional temporary disk proportional to changed extracted text/vectors (token preparation proportional to missing tokens), not a full-index copy. Keep sufficient private temporary storage. A reader snapshot during cache encoding can retain WAL pages; long-running workloads need disk monitoring.
