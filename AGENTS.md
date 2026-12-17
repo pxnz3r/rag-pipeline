@@ -7,7 +7,8 @@ Guidance for coding agents (Claude Code, Codex, Cursor, etc.) working in this re
 `rag-pipeline` is evidence-first retrieval and question answering. The goal is the highest answer accuracy with verifiable citations, on finance, legal, scientific and technical documents. Answers return exact evidence with character offsets; generation must quote sources verbatim; arithmetic runs as source-bound `Decimal` operations. The roadmap is [PLANS.md](PLANS.md).
 
 - Python 3.11+.
-- Extras today: `models` (NumPy, ONNX Runtime, tokenizers, huggingface-hub), `generation` (Groq client). Add any dependency, extra, model, hosted API, GPU runtime or service the measurements justify.
+- Core runtime dependency: `pypdfium2` (PDF parsing).
+- Extras today: `models` (NumPy, ONNX Runtime, tokenizers, huggingface-hub), `generation` (Groq client), `anthropic` (Anthropic client), `mcp` (MCP server), `postgres` (psycopg for the Postgres store). Add any dependency, extra, model, hosted API, GPU runtime or service the measurements justify.
 - CLI entry point: `rag-pipeline` → `rag_pipeline.cli:main`.
 
 ## Layout
@@ -16,12 +17,18 @@ Guidance for coding agents (Claude Code, Codex, Cursor, etc.) working in this re
 |---|---|
 | `src/rag_pipeline/index.py` | `Index`, `Hit`: SQLite schema, transactional ingest, lexical/dense/hybrid search |
 | `src/rag_pipeline/sources.py` | File extraction, metadata sidecars, chunking, heading parsing |
+| `src/rag_pipeline/pdf_worker.py` | Disposable PDF parser subprocess (PDFium, optional Docling) with POSIX resource caps |
+| `src/rag_pipeline/enrich.py` | Optional LLM chunk context (`ingest --enrich`), stored apart from cited text |
+| `src/rag_pipeline/domains.py` | Domain packs: per-field settings bundled without a fork |
 | `src/rag_pipeline/answers.py` | `answer`, `Answer`, `calculate`, `Operand`, quote/unit validation |
 | `src/rag_pipeline/reasoning.py`, `expressions.py` | Grounded numerical programs and formulas |
 | `src/rag_pipeline/navigation.py` | `Navigation`: budgeted, scoped document browsing |
 | `src/rag_pipeline/embeddings.py`, `token_cache.py` | Pinned ONNX encoders, rerankers, ColBERT token store |
-| `src/rag_pipeline/presets.py` | Named measured stacks (`lexical`, `fast`, `hybrid`, `rerank`) as bundled configurations |
-| `src/rag_pipeline/configuration.py`, `providers.py` | Explicit model/server/factory configuration |
+| `src/rag_pipeline/presets.py` | Named measured stacks (`lexical`, `fast`, `hybrid`, `rerank`, `quality`) as bundled configurations |
+| `src/rag_pipeline/capabilities.py`, `components.py` | Machine capability detection; per-stage profile chains and the resolver behind `--profile` and `doctor` |
+| `src/rag_pipeline/configuration.py`, `providers.py`, `hosted.py` | Explicit model/server/factory configuration; hosted model adapters |
+| `src/rag_pipeline/server.py`, `pg_store.py` | Long-running HTTP server (one index per tenant); Postgres store with row-level security and pgvector |
+| `src/rag_pipeline/mcp_server.py` | MCP server over stdio: search, browse and read an index as tools |
 | `src/rag_pipeline/evaluation.py`, `retrieval_metrics.py` | Judged retrieval evaluation |
 | `src/rag_pipeline/cli.py` | Command-line interface |
 | `tests/` | pytest suite (real SQLite, files and subprocesses) |
