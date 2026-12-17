@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- PDFs parse with PDFium (pypdfium2) instead of pypdf: 41 of 84 FinanceBench filings failed before (owner-password encryption, oversized layout text, NUL characters); all now ingest, 16x faster, with more gold evidence numbers kept. `ingest --parser docling` adds Docling's Markdown tables and headings, parsing one PDF at a time (on 4 FinanceBench filings: one more gold page found in 10 questions, at 16x the indexing time). Indexes rebuild once (extraction signature v5).
+- `--profile auto|laptop|workstation|server` and `doctor`: per-stage capability tiers from hosted services and llama-server down to local ONNX and BM25, with the plan recorded in the index and the encoder pinned.
+- Hosted adapters: Voyage 4 Large, Gemini Embedding, Cohere Rerank 4 Pro, zerank-2, Claude (official SDK, `anthropic` extra), OpenAI and Gemini chat; llama-server components for encoder, reranker and chat.
+- `serve`: HTTP API with one index per tenant, bearer keys, admin-only ingest and an audit log. `mcp`: read-only MCP tools for agents (`mcp` extra).
+- `ask --agent`: model-driven search, reading, citation extraction and calculation; malformed steps are reported back to the model instead of failing the answer, and running out of steps answers from gathered evidence.
+- `--domain finance|law|healthcare|trading`: domain packs with answer guidance; healthcare stays local-only unless `RAG_ALLOW_NETWORK=1`.
+- `--as-of` / `search(as_of=...)`: point-in-time retrieval over ISO `published` metadata, excluding undated and later documents. SEC XBRL company-facts JSON ingests as one section per concept.
+- `--preset quality`: EmbeddingGemma-300M int8 hybrid, the best measured local retrieval (FiQA NDCG@10 0.459 against 0.395 for `hybrid`; CUAD -0.7 points), and the first local encoder in the workstation and server profiles. `hybrid` is unchanged.
+- `Answer.detail` reports why generation failed validation; a citation rejection names the unknown source_id or the quote that wasn't found.
+- Cited-answer validation, tuned on real FinanceBench answers (0 of 10 accepted before): quotes match across PDF line breaks while numbers must stay whole; a parenthesized quote number "(1,577)" supports its absolute value; claims may restate years and identifier numbers from the question and numbers in the cited documents' metadata (never an amount the question asks about); units may come from anywhere in the cited evidence window (a table's "(Millions)" header), never from the question; a rejected answer gets one repair turn with the reason; at most 5 one-sentence claims.
+- `pg_store.PgIndex` and `serve --postgres DSN`: a Postgres store with FORCE ROW LEVEL SECURITY per tenant, BM25 computed in SQL over a postings table (SciFact NDCG@10 0.687 against FTS5's 0.682), pgvector HNSW, and the same staging, fusion and windows as the SQLite store (`postgres` extra).
+- `ingest --enrich`: an LLM context sentence per chunk for search and ranking, never cited, cached by content hash. `evaluate(enricher=...)` and `scripts/benchmark_enrich.py` measure it on a judged dataset.
+
+- Add named presets: `--preset lexical|hybrid|rerank` on the CLI and `rag_pipeline.preset(name)` in Python. A preset is a bundled configuration; `--config` sections override its sections, and nothing is selected unless a preset or provider is named. Measurements are in [testing](docs/TESTING.md).
+- Add relative-score fusion (`fusion="relative"`, min-max normalized BM25 and cosine) and `dense_weight` for both fusion methods. Defaults keep the previous unweighted RRF ranking exactly.
+- Add `rerank_candidates`: the reranker rescores only the top fused chunks and the rest keep their fused order below them.
+- Filtered dense queries select rows of the in-memory vector matrix instead of streaming every scoped vector from SQLite; streamed blocks unpack in one buffer per 4,096 rows.
+- ONNX adapters run small batches as concurrent single-threaded sessions on every available CPU (`threads=None`), and ingest encodes 256-chunk windows sorted by length. With int8 weights, SciFact ingest with a bge-small-sized encoder fell from 660 s to 118 s on 4 cores.
+- Documents parse a bounded window ahead on worker threads, so PDF extraction subprocesses overlap each other and encoding.
+- `evaluate_rankings` accepts graded judgments and computes NDCG with linear gains; `scripts/prepare_beir.py` and `scripts/benchmark_beir.py` reproduce the BEIR SciFact, NFCorpus and FiQA measurements from pinned mirrors.
+
 - Python 3.10 reached end of life in October 2026 and is no longer supported; `requires-python` is now `>=3.11` and CI tests 3.11 and 3.12. On 3.10 the audit tooling could only resolve `filelock` 4.1.0, which has unfixed CVEs (fixes need 3.11+).
 
 - Heading context (`--contextual`) now applies only to Markdown and plain-text sources. Python/SQL comments, CSV/JSON records and PDF lines no longer become section headings or navigation nodes. Contextual indexes rebuild once on the next ingest; plain indexes are unaffected.

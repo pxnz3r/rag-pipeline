@@ -33,6 +33,13 @@ def metadata(values: dict, *, max_fields: int = 32) -> dict:
             or "\x00" in str(value)
         ):
             raise ValueError("Metadata requires short named string/integer fields")
+    published = values.get("published")
+    if published is not None and not (
+        isinstance(published, str)
+        and re.fullmatch(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?", published)
+    ):
+        # Point-in-time search compares these as strings; only ISO sorts right.
+        raise ValueError("published must be an ISO date or datetime (2024-03-01)")
     return values.copy()
 
 
@@ -78,7 +85,12 @@ def _bounded_sections(pairs):
     return result
 
 
-def document(path: Path, root: Path, previous: str | None = None) -> Document:
+PARSERS = {"pdfium", "docling"}
+
+
+def document(
+    path: Path, root: Path, previous: str | None = None, parser: str = "pdfium"
+) -> Document:
     # Read one immutable snapshot so the fingerprint always describes parsed bytes.
     if path.is_symlink() or path.stat().st_size > MAX_BYTES:
         raise ValueError(f"Unsafe or oversized source: {path.name}")
@@ -100,7 +112,7 @@ def document(path: Path, root: Path, previous: str | None = None) -> Document:
     if fingerprint == previous:
         return Document(doc_id, fingerprint, meta, [])
     if path.suffix.lower() == ".pdf":
-        sections = pdf_sections(raw)
+        sections = pdf_sections(raw, parser)
     else:
         text = raw.decode("utf-8-sig", errors="strict")
         suffix = path.suffix.lower()
@@ -138,14 +150,17 @@ def document(path: Path, root: Path, previous: str | None = None) -> Document:
                     text, parse_float=str, parse_int=str, parse_constant=_nonfinite
                 )
             )
-            objects = objects if isinstance(objects, list) else [objects]
-            # Explicit keys, original numeric spellings for JSON string values, and
-            # stable row locators. JSON numeric lexical spelling may be normalized.
-            sections, extracted_bytes = [], 0
-            for i, obj in enumerate(objects, 1):
-                rendered = _bounded_json(obj, MAX_BYTES - extracted_bytes)
-                extracted_bytes += len(rendered.encode("utf-8"))
-                sections.append((f"record {i}", rendered))
+            if _is_companyfacts(objects):
+                sections = _companyfacts_sections(objects)
+            else:
+                objects = objects if isinstance(objects, list) else [objects]
+                # Explicit keys, original numeric spellings for JSON string
+                # values, and stable row locators.
+                sections, extracted_bytes = [], 0
+                for i, obj in enumerate(objects, 1):
+                    rendered = _bounded_json(obj, MAX_BYTES - extracted_bytes)
+                    extracted_bytes += len(rendered.encode("utf-8"))
+                    sections.append((f"record {i}", rendered))
         else:
             sections = [("text", text)]
     sections = _bounded_sections(sections)
@@ -158,7 +173,60 @@ def document(path: Path, root: Path, previous: str | None = None) -> Document:
     return Document(doc_id, fingerprint, meta, sections)
 
 
-def pdf_sections(raw: bytes) -> list[tuple[str, str]]:
+def _is_companyfacts(obj):
+    """SEC XBRL company facts (data.sec.gov/api/xbrl/companyfacts/CIK*.json)."""
+    return (
+        isinstance(obj, dict)
+        and isinstance(obj.get("facts"), dict)
+        and "entityName" in obj
+    )
+
+
+def _companyfacts_sections(obj):
+    """One section per reported concept: every value with unit, period and filing.
+
+    Values keep their JSON spelling (parsed as strings), so a quote of
+    ``val`` is the filed number exactly.
+    """
+    entity = str(obj["entityName"])
+    sections, total = [], 0
+    for taxonomy, concepts in sorted(obj["facts"].items()):
+        if not isinstance(concepts, dict):
+            continue
+        for concept, info in sorted(concepts.items()):
+            if not isinstance(info, dict) or not isinstance(info.get("units"), dict):
+                continue
+            label = str(info.get("label") or concept)
+            lines = [f"{entity}: {label} ({taxonomy}:{concept})"]
+            for unit, rows in sorted(info["units"].items()):
+                for row in rows if isinstance(rows, list) else []:
+                    if not isinstance(row, dict) or "val" not in row:
+                        continue
+                    period = (
+                        f"{row['start']} to {row['end']}"
+                        if row.get("start")
+                        else f"as of {row.get('end', '?')}"
+                    )
+                    lines.append(
+                        f"{label}, {unit}, {period}, FY{row.get('fy', '?')} "
+                        f"{row.get('fp', '')}, {row.get('form', '')} filed "
+                        f"{row.get('filed', '?')}: {row['val']}"
+                    )
+            text = "\n".join(lines)
+            total += len(text.encode("utf-8"))
+            if total > MAX_BYTES:
+                raise ValueError("Normalized extraction exceeds 20 MiB")
+            sections.append((f"{taxonomy}:{concept}", text))
+    return sections
+
+
+def pdf_sections(raw: bytes, parser: str = "pdfium") -> list[tuple[str, str]]:
+    """Page texts from a disposable worker; "docling" adds Markdown tables and
+    headings (slower, needs the docling extra), "pdfium" is the fast floor."""
+    if parser not in PARSERS:
+        raise ValueError(f"Unknown PDF parser {parser!r}")
+    # Layout models parse about a page a second on CPU; allow long filings.
+    timeout = 180 if parser == "pdfium" else 1800
     with tempfile.TemporaryDirectory(prefix="rag-pdf-") as directory:
         source, output = Path(directory) / "input.pdf", Path(directory) / "output.json"
         source.write_bytes(raw)
@@ -170,13 +238,14 @@ def pdf_sections(raw: bytes) -> list[tuple[str, str]]:
                     "rag_pipeline.pdf_worker",
                     str(source),
                     str(output),
+                    parser,
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=45,
+                timeout=timeout,
             )
         except subprocess.TimeoutExpired as exc:
-            raise ValueError("PDF extraction exceeded 45 seconds") from exc
+            raise ValueError(f"PDF extraction exceeded {timeout} seconds") from exc
         if (
             result.returncode
             or not output.exists()

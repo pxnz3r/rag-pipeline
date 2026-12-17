@@ -47,6 +47,123 @@ def test_source_order_keeps_evidence_budget_and_numerical_row_order(tmp_path):
         assert sum(len(h.text) for h in ordered.sources) <= 300
 
 
+def test_claims_may_restate_years_identifiers_and_metadata_but_not_asked_amounts():
+    quote = "Revenue USD millions: 2024=125.0; 2023=100.0."
+
+    def reply(text):
+        return lambda *_: json.dumps(
+            {
+                "claims": [
+                    {"text": text, "evidence": [{"source_id": HIT.id, "quote": quote}]}
+                ]
+            }
+        )
+
+    # A year and a Q-number from the question, and the company metadata "A".
+    ok = answer(
+        Retriever(),
+        "What was FY2024 Q4 revenue?",
+        generate=reply("FY2024 Q4 revenue was USD 125.0 millions."),
+    )
+    assert ok.status == "cited", ok.detail
+    # An amount the question asks about is not evidence for itself.
+    asked = answer(
+        Retriever(),
+        "Did revenue exceed USD 500 millions?",
+        generate=reply("Revenue exceeded USD 500 millions."),
+    )
+    assert asked.status == "generation_failed"
+
+
+def test_quotes_match_across_pdf_line_breaks_but_not_inside_numbers():
+    from rag_pipeline.answers import _quote_spans
+
+    text = "Purchases of property, plant and equipment (PP&E)\n \n(1,577)\n(1,373)"
+    hit = Hit("cf#page 60:0-70", "cf", "page 60", 0, len(text), text, {}, 1)
+    spans = _quote_spans(
+        hit, "Purchases of property, plant and equipment (PP&E) (1,577)"
+    )
+    assert spans and text[spans[0][0] : spans[0][1]].endswith("(1,577)")
+    assert not _quote_spans(hit, "(1,5")  # a partial number is not a quote
+    assert not _quote_spans(hit, "plant and equipment (PP&E) (1,578)")
+
+
+def test_citation_rejection_names_the_failing_part():
+    def claims(source_id, quote):
+        evidence = [{"source_id": source_id, "quote": quote}]
+        return json.dumps({"claims": [{"text": "Loss.", "evidence": evidence}]})
+
+    requests = []
+
+    def generate(system, payload):
+        requests.append(json.loads(payload))
+        return claims("doc.pdf#page 9:0-10", "Loss")
+
+    unknown = answer(Retriever(), "Loss?", generate=generate)
+    assert unknown.detail.startswith("Unverifiable citation: unknown source_id")
+    assert "Copy each source_id exactly" in requests[1]["previous_attempt_rejected"]
+    invented = answer(
+        Retriever(), "Loss?", generate=lambda *_: claims(HIT.id, "Profit soared")
+    )
+    assert invented.detail.startswith("Unverifiable citation: quote not found in")
+
+
+def test_accounting_parentheses_and_one_repair_turn():
+    quote = "Loss USD millions: (12.50)."
+    good = {
+        "claims": [
+            {
+                "text": "The loss was USD 12.50 millions.",
+                "evidence": [{"source_id": HIT.id, "quote": quote}],
+            }
+        ]
+    }
+    bad = {
+        "claims": [
+            {
+                "text": "The loss was USD 13 millions.",
+                "evidence": [{"source_id": HIT.id, "quote": quote}],
+            }
+        ]
+    }
+    requests = []
+
+    def generate(system, payload):
+        requests.append(json.loads(payload))
+        return json.dumps(bad if len(requests) == 1 else good)
+
+    result = answer(Retriever(), "Loss?", generate=generate)
+    assert result.status == "cited" and len(requests) == 2
+    assert "Unsupported numeric claim" in requests[1]["previous_attempt_rejected"]
+    # Two rejections end in a failure that says why.
+    failed = answer(Retriever(), "Loss?", generate=lambda *_: json.dumps(bad))
+    assert failed.status == "generation_failed"
+    assert failed.detail == "Unsupported numeric claim"
+    # An explicit minus sign must match exactly; only parentheses imply sign.
+    minus = Hit(**{**HIT.to_dict(), "text": "Loss USD millions: -12.50."})
+
+    class MinusRetriever:
+        def search(self, *args, **kwargs):
+            return [minus]
+
+    wrong_sign = {
+        "claims": [
+            {
+                "text": "The loss was USD 12.50 millions.",
+                "evidence": [
+                    {"source_id": HIT.id, "quote": "Loss USD millions: -12.50."}
+                ],
+            }
+        ]
+    }
+    assert (
+        answer(
+            MinusRetriever(), "Loss?", generate=lambda *_: json.dumps(wrong_sign)
+        ).status
+        == "generation_failed"
+    )
+
+
 def test_offline_evidence_and_valid_cited_response():
     result = answer(Retriever(), "Revenue?")
     assert result.status == "evidence" and HIT.text in result.answer

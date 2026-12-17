@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
 import numpy as np
+
+
+def _cpus():
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # macOS and Windows have no affinity call.
+        return os.cpu_count() or 1
 
 
 class _ONNX:
     batch_size = 8
     weights = "onnx/model.onnx"
+    # Small batches run as concurrent single-threaded sessions: on CPU that
+    # beats one session spreading every small matrix across all cores.
+    concurrent = True
 
-    def __init__(self, threads=2, providers=None):
+    def __init__(self, threads=None, providers=None):
+        """``threads`` CPU threads in total; ``None`` uses every available CPU."""
         import onnxruntime as ort
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
 
-        if (
+        if threads is not None and (
             not isinstance(threads, int)
             or isinstance(threads, bool)
             or not 1 <= threads <= 64
@@ -34,42 +49,107 @@ class _ONNX:
         )
         self.tokenizer.enable_truncation(max_length=self.length)
         self.tokenizer.enable_padding()
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = threads
-        options.inter_op_num_threads = 1
-        self.session = ort.InferenceSession(
-            hf_hub_download(self.model, self.weights, revision=self.revision),
-            sess_options=options,
-            providers=providers or ["CPUExecutionProvider"],
+        self.workers = threads or min(_cpus(), 64)
+        providers = providers or ["CPUExecutionProvider"]
+        # Concurrent single-threaded sessions are a CPU technique; an
+        # accelerator runs one session and wants larger batches instead.
+        concurrent = (
+            self.concurrent
+            and self.workers > 1
+            and providers[0] == "CPUExecutionProvider"
+        )
+        if providers[0] != "CPUExecutionProvider":
+            self.batch_size = max(self.batch_size, 32)
+        graph = hf_hub_download(self.model, self.weights, revision=self.revision)
+
+        def session(threads, spin=True):
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = threads
+            options.inter_op_num_threads = 1
+            if not spin:
+                options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            return ort.InferenceSession(
+                graph, sess_options=options, providers=providers
+            )
+
+        try:
+            self.session = session(1 if concurrent else self.workers)
+        except Exception as error:  # onnxruntime raises its own Fail type
+            if "External data" not in str(error):
+                raise
+            # Large graphs keep weights in "<graph>_data" beside the graph, and
+            # ONNX Runtime refuses data that resolves outside the graph's own
+            # folder, which the Hub cache's symlinks do. Fetch both as real
+            # files into one folder.
+            folder = (
+                Path.home()
+                / ".cache"
+                / "rag-pipeline"
+                / "models"
+                / f"{self.model.replace('/', '--')}@{self.revision}"
+            )
+            for name in (self.weights, self.weights + "_data"):
+                graph = hf_hub_download(
+                    self.model, name, revision=self.revision, local_dir=folder
+                )
+            graph = str(folder / self.weights)
+            self.session = session(1 if concurrent else self.workers)
+        # A lone batch (a query) cannot spread across sessions, so it gets one
+        # multi-threaded session, built on first use (ArcticM: 15.5 -> 8.5 ms).
+        # Its threads must not spin after the run: spinning workers slowed the
+        # FTS and NumPy work that follows a query, FiQA hybrid 58 -> 87 ms.
+        self._solo_session = (
+            (lambda: session(self.workers, spin=False)) if concurrent else None
+        )
+        self._solo = None
+        self._pool = (
+            ThreadPoolExecutor(self.workers, thread_name_prefix="rag-onnx")
+            if concurrent
+            else None
         )
 
     def _batches(self, texts):
+        """(output, attention mask, original positions) per length-sorted batch."""
         order = sorted(
             range(len(texts)),
             key=lambda i: (
                 len(texts[i]) if isinstance(texts[i], str) else sum(map(len, texts[i]))
             ),
         )
-        for offset in range(0, len(texts), self.batch_size):
-            positions = order[offset : offset + self.batch_size]
+        groups = [
+            order[offset : offset + self.batch_size]
+            for offset in range(0, len(texts), self.batch_size)
+        ]
+        names = [i.name for i in self.session.get_inputs()]
+        outputs = [self.output_name] if hasattr(self, "output_name") else None
+        feeds = []
+        # Tokenize on this thread; padding is per batch, so batches stay tight.
+        for positions in groups:
             tokens = self.tokenizer.encode_batch([texts[i] for i in positions])
-            feeds = {
-                "input_ids": np.array([t.ids for t in tokens], dtype=np.int64),
-                "attention_mask": np.array(
-                    [t.attention_mask for t in tokens], dtype=np.int64
-                ),
-                "token_type_ids": np.array(
-                    [t.type_ids for t in tokens], dtype=np.int64
-                ),
-            }
-            yield (
-                self.session.run(
-                    [self.output_name] if hasattr(self, "output_name") else None,
-                    {i.name: feeds[i.name] for i in self.session.get_inputs()},
-                )[0],
-                feeds["attention_mask"],
-                positions,
+            feeds.append(
+                {
+                    "input_ids": np.array([t.ids for t in tokens], dtype=np.int64),
+                    "attention_mask": np.array(
+                        [t.attention_mask for t in tokens], dtype=np.int64
+                    ),
+                    "token_type_ids": np.array(
+                        [t.type_ids for t in tokens], dtype=np.int64
+                    ),
+                }
             )
+
+        def run(feed, session=self.session):
+            return session.run(outputs, {name: feed[name] for name in names})[0]
+
+        if self._pool and len(feeds) > 1:
+            results = self._pool.map(run, feeds)
+        else:
+            if self._solo_session and self._solo is None:
+                self._solo = self._solo_session()
+            solo = self._solo or self.session
+            results = (run(feed, solo) for feed in feeds)
+        for positions, feed, output in zip(groups, feeds, results):
+            yield output, feed["attention_mask"], positions
 
 
 class MiniLM(_ONNX):
@@ -135,6 +215,7 @@ class ColBERT(_ONNX):
     punctuation masking follow the checkpoint's ColBERT training configuration.
     """
 
+    concurrent = False  # _tokens runs its own batch loop on one session.
     model = "answerdotai/answerai-colbert-small-v1"
     revision = "934fa8bb4ce2284f4c2baa232d81aca4d076fa5e"
     # onnx/model.onnx exposes the backbone's 384D states, not ColBERT vectors.
@@ -258,7 +339,7 @@ class ONNXEmbedding(_ONNX):
         passage_prefix="",
         output_index=0,
         batch_size=8,
-        threads=2,
+        threads=None,
         providers=None,
     ):
         import json
@@ -352,6 +433,80 @@ class ONNXEmbedding(_ONNX):
         return values
 
 
+class BGESmall(ONNXEmbedding):
+    """BAAI bge-small-en-v1.5, int8 ONNX export, CLS pooling, 512 tokens.
+
+    The int8 graph (Xenova's conversion, pinned) encodes about 2x faster than
+    fp32 on CPU at equal BEIR NDCG@10. Queries take the model's retrieval
+    instruction; passages take none.
+    """
+
+    def __init__(self, threads=None, providers=None):
+        super().__init__(
+            model="Xenova/bge-small-en-v1.5",
+            revision="ea104dacec62c0de699686887e3f920caeb4f3e3",
+            weights="onnx/model_quantized.onnx",
+            dimensions=384,
+            length=512,
+            pooling="cls",
+            query_prefix="Represent this sentence for searching relevant passages: ",
+            batch_size=4,
+            threads=threads,
+            providers=providers,
+        )
+
+
+class EmbeddingGemma(ONNXEmbedding):
+    """Google EmbeddingGemma-300M, int8 ONNX export, 768d, 512 tokens here.
+
+    Measured here as the strongest local encoder: hybrid NDCG@10 SciFact
+    0.79 and NFCorpus 0.39 against arctic-embed-m's 0.74 and 0.37. The
+    weights are under Google's Gemma terms of use, not an open-source
+    license; check them before redistributing. Queries and passages take
+    the model's retrieval prompts.
+    """
+
+    def __init__(self, threads=None, providers=None):
+        super().__init__(
+            model="onnx-community/embeddinggemma-300m-ONNX",
+            revision="5090578d9565bb06545b4552f76e6bc2c93e4a66",
+            weights="onnx/model_quantized.onnx",
+            dimensions=768,
+            length=512,
+            pooling="pooled",
+            output_index=1,
+            query_prefix="task: search result | query: ",
+            passage_prefix="title: none | text: ",
+            batch_size=4,
+            threads=threads,
+            providers=providers,
+        )
+
+
+class ArcticM(ONNXEmbedding):
+    """Snowflake arctic-embed-m-v1.5, int8 ONNX export, CLS pooling, 512 tokens.
+
+    The only encoder measured here whose hybrid route beat the previous
+    MiniLM route on all five benchmarks (BEIR SciFact, NFCorpus, FiQA, the
+    FinQA row proxy and CUAD clause spans). It costs about 3x bge-small's
+    encoding time and twice its vector bytes (768 dimensions).
+    """
+
+    def __init__(self, threads=None, providers=None):
+        super().__init__(
+            model="Snowflake/snowflake-arctic-embed-m-v1.5",
+            revision="e58a8f756156a1293d763f17e3aae643474e9b8a",
+            weights="onnx/model_quantized.onnx",
+            dimensions=768,
+            length=512,
+            pooling="cls",
+            query_prefix="Represent this sentence for searching relevant passages: ",
+            batch_size=4,
+            threads=threads,
+            providers=providers,
+        )
+
+
 class ONNXReranker(ONNXEmbedding):
     """Configured cross-encoder output; multiclass scoring is explicit."""
 
@@ -392,3 +547,22 @@ class ONNXReranker(ONNXEmbedding):
                 raise ValueError("Non-finite ONNX reranking scores")
             values[positions] = scores
         return values
+
+
+class GTEReranker(ONNXReranker):
+    """Alibaba gte-reranker-modernbert-base cross-encoder, fp32, 512 tokens.
+
+    Measured on BEIR it is the only small open reranker here that improves the
+    hybrid route; its published and locally quantized int8 graphs lose that
+    gain, so it runs fp32. Scores are logits, not probabilities.
+    """
+
+    def __init__(self, threads=None, providers=None):
+        super().__init__(
+            model="Alibaba-NLP/gte-reranker-modernbert-base",
+            revision="f7481e6055501a30fb19d090657df9ec1f79ab2c",
+            length=512,
+            batch_size=1,
+            threads=threads,
+            providers=providers,
+        )

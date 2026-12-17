@@ -1,3 +1,160 @@
+# Validation — unreleased (0.8): FinanceBench, parsing, tiers
+
+Same machine as below (4 vCPU Sapphire Rapids, 15 GiB, no GPU). Outputs in [benchmarks/answers-0.8](../benchmarks/answers-0.8).
+
+## FinanceBench evidence pages
+
+All 150 open-source FinanceBench questions over their 84 source filings (`scripts/prepare_financebench.py`, `scripts/benchmark_financebench.py`), PDFium extraction, 57,357 chunks. A question counts when a returned window comes from a gold evidence page; k=10 windows.
+
+| Preset | Recall@10, all 84 filings | Recall@10, the question's filing | Median query |
+| --- | ---: | ---: | ---: |
+| `lexical` | 20.7% | 50.0% | 71 ms |
+| `fast` | 44.7% | 68.0% | 98 ms |
+| `hybrid` | 54.7% | 73.3% | 105 ms |
+| `rerank` | 64.7% | 74.7% | 3.2 s |
+
+Before the parser change, 41 of the 84 filings failed to ingest at all.
+
+## FinanceBench answers
+
+The first 10 questions, `hybrid` preset, each question scoped to its filing, Qwen3.5-4B Q4_K_M on llama-server (4 CPU threads, 16k context, no reasoning), `scripts/benchmark_answers.py`. Correct means the cited answer's number matches the gold answer within 1% (`numeric_match`); a rejected or abstained answer counts as wrong.
+
+| Route | Correct | Cited | Rejected by validation | Median seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Single shot, validator before tuning | 0 | 0 | 10 | not recorded |
+| Single shot (`ask`) | 4 | 6 | 4 | 178 |
+| Agent (`ask --agent`, 6 steps) | 4 | 5 | 4, plus 1 abstained | 326 |
+
+Both routes answered the same four questions correctly. The agent cost 1.8x the time without a gain at this model size. Of the six questions both got wrong:
+
+- Two were cited but wrong (04672 single-shot, 01865 both): the model chose the wrong figure in the right table.
+- The agent's 04672 answer cited a net sales total as net PP&E, and the number/unit check rejected it, which was correct.
+- The other four were rejected or abstained on both routes: 00499 and 01226 had unverifiable citations, and 02987 and 07966 had unsupported numbers or no answer.
+
+Ten questions is a small sample: one question is 10 points. These rows show the validator now accepts correctly quoted answers, not FinanceBench accuracy. Rows: `financebench-qwen3.5-4b-single.jsonl`, `financebench-qwen3.5-4b-agent.jsonl`, and `financebench-qwen3.5-4b-single-v1-validator.jsonl` for the old validator.
+
+## Postgres store
+
+BEIR NDCG@10, lexical only, same corpora as the SQLite rows below:
+
+| Store and ranking | SciFact | NFCorpus | Median query |
+| --- | ---: | ---: | ---: |
+| SQLite FTS5 BM25 | 0.6815 | 0.3240 | 7 ms / 1 ms |
+| Postgres `ts_rank_cd` (first version) | 0.4299 | 0.2522 | 86 ms / 16 ms |
+| Postgres BM25 over postings (shipped) | 0.6867 | 0.3300 | 32 ms / 6 ms |
+
+Row-level security is tested against a real Postgres 16 with pgvector 0.6: a raw connection scoped to one tenant, or to none, reads none of another tenant's rows.
+
+## EmbeddingGemma-300M (int8)
+
+Hybrid, relative-score fusion, against the `hybrid` preset's arctic-embed-m at weight 0.6:
+
+| Dense weight | SciFact | NFCorpus | FinQA R@5 | CUAD char R | FiQA |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| arctic-embed-m, 0.6 (`hybrid`) | 0.7443 | 0.3664 | 76.11% | 63.72% | 0.3947 |
+| EmbeddingGemma, 0.5 | 0.7790 | 0.3843 | 76.62% | 65.32% | 0.4238 |
+| EmbeddingGemma, 0.6 (`quality`) | 0.7921 | 0.3932 | 76.11% | 63.03% | 0.4586 |
+
+FiQA (82,740 chunks) was indexed in three incremental slices to fit the 2-hour job limit, at 9.6 chunks/s against arctic-embed-m's 27. Its hybrid queries took 303 ms median and 372 ms p95, against about 70 ms. At weight 0.6, EmbeddingGemma wins three sets by 2.7 to 6.4 points, ties FinQA and loses 0.7 points of CUAD clause recall. It ships as the `quality` preset and leads the local encoders in the workstation and server profiles. `hybrid` keeps arctic-embed-m, so existing indexes keep their encoder, and so do laptops, where the indexing time and query latency cost more. EmbeddingGemma's weights are under Google's Gemma terms, not an open-source licence.
+
+## LLM chunk context (`--enrich`)
+
+`scripts/benchmark_enrich.py` ran on the first 5 CUAD contracts: 428 chunks and the 67 queries judged against them. Each query is scoped to its contract, so document recall is 100% and character recall of the annotated clause spans at k=5 is the metric. The context writer was Qwen3.5-4B Q4_K_M on llama-server, one call per chunk.
+
+| Route | Plain | Enriched |
+| --- | ---: | ---: |
+| `lexical` | 54.48% | 54.23% |
+| `hybrid` (arctic-embed-m, relative 0.6) | 59.78% | 61.82% |
+
+Context sentences named the agreement, parties and clause, for example "defines 'Confidential Information' within the Supply Agreement between Integra and PcoMed". They helped the dense channel (+2.0 points) and did nothing for BM25. On this CPU they cost 12.3 s per chunk, about 3.4 hours per 1,000 chunks, so enrichment stays opt-in: worth it with a fast or hosted chat model, not on a laptop's CPU. A 67-query subset is small, so the +2.0 is indicative, not settled. Rows: [benchmarks/enrich-0.8](../benchmarks/enrich-0.8).
+
+## Learned sparse retrieval (trial, not adopted)
+
+`scripts/trial_sparse.py` with OpenSearch's inference-free `doc-v3-distill`: documents go through a 67M DistilBERT masked-LM head, and a query is its tokens' IDF, so it costs no model call. The run is NDCG@10 against the EmbeddingGemma index, and the BM25+dense row reproduces the recorded numbers exactly. The model's training data includes the SciFact and NFCorpus train splits.
+
+| Route | SciFact | NFCorpus |
+| --- | ---: | ---: |
+| BM25 | 0.6815 | 0.3240 |
+| Sparse | 0.6944 | 0.3504 |
+| Dense | 0.7799 | 0.3843 |
+| BM25 + dense, 0.4/0.6 (`hybrid` fusion) | 0.7921 | 0.3932 |
+| Sparse + dense, 0.4/0.6 | 0.7868 | 0.3876 |
+| BM25 + sparse + dense, 0.2/0.2/0.6 | 0.7983 | 0.3937 |
+
+Sparse beats BM25 alone, but replacing BM25 with it in hybrid loses on both sets. As a third channel it adds 0.006 and 0.0005, about one query's worth. The price is a second encoder pass at ingest: 9.8 chunks/s here, slower than EmbeddingGemma, plus about 220 weighted terms per chunk. A machine that can afford that pass gains more from a dense encoder, so neither the lexical floor nor the presets change. Sparse query scoring took 0.4 ms.
+
+Late chunking (pooling chunk vectors from one long-context pass over the section) was not tried. SciFact and NFCorpus are mostly one chunk per document, so they can't show its effect. FinanceBench can, but needs two full EmbeddingGemma ingests of 57,357 chunks, about 80 minutes each at the measured rate, ahead of FiQA in the queue.
+
+## PDF extraction
+
+Over the 84 filings, measured with `scripts/compare_pdf_extraction.py` (gold evidence numbers found on the gold page):
+
+| Engine | Failed filings | CPU seconds | Extracted text | Gold numbers found |
+| --- | ---: | ---: | ---: | ---: |
+| pypdf layout (before) | 41, as shipped | 752 | 114.4 M chars | 99.19% (after decrypting) |
+| pypdf plain | 0 after decrypting | 612 | 40.7 M chars | 99.61% |
+| PDFium (now) | 0 | 48 | 40.0 M chars | 99.88% |
+
+Docling (`--parser docling`) turns filings into Markdown tables with rows and columns intact. A full FinanceBench comparison would take about 17 hours here, so it ran on the four filings behind the first 10 questions (3M 2018 and 2022 10-K, 3M 2023 Q2 10-Q, Activision Blizzard 2019 10-K), with the `hybrid` preset:
+
+| Parser | Chunks | Ingest | Recall@10, 4 filings | Recall@10, own filing | MRR, own filing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PDFium | 3,533 | 98 s | 40% | 50% | 0.206 |
+| Docling | 3,857 | 1,571 s | 50% | 50% | 0.273 |
+
+Docling found one more gold page across filings and ranked gold pages higher, at 16x the indexing time. With 10 questions that is one question, so PDFium stays the default and Docling stays opt-in for collections where tables matter and indexing time doesn't. The first run failed on the 10-Ks: ingest parsed several PDFs at once, and each multi-threaded Docling process hit its CPU-seconds limit. Docling now parses one PDF at a time, and its limit scales with the core count. Rows: `financebench-parsers-4-filings.jsonl`.
+
+# Validation — unreleased (0.7)
+
+Machine: 4 vCPU Intel Xeon (Sapphire Rapids, 2.1 GHz, AVX-512 VNNI), 15 GiB RAM, no GPU; Python 3.13, ONNX Runtime 1.29.0, NumPy 2.5.3. Every number below comes from `scripts/benchmark_beir.py` or `rag-pipeline evaluate`; raw outputs are in [benchmarks/beir-0.7](../benchmarks/beir-0.7) and [benchmarks/domain-0.7](../benchmarks/domain-0.7).
+
+## Presets against the previous best route
+
+BEIR: full corpora and test queries from the pinned MTEB mirrors (`scripts/prepare_beir.py`), document ranking (`distinct_documents`, k=10), 40 candidates per channel, NDCG@10 with graded gains. FinQA and CUAD: the same proxies as 0.4 (k=5 evidence windows; FinQA row recall@5, CUAD character recall within the contract scope). Query time is the FiQA median (82,740 chunks).
+
+| Route | SciFact | NFCorpus | FiQA | FinQA R@5 | CUAD char R | FiQA ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BM25 (`lexical`) | 0.6815 | 0.3240 | 0.2394 | 69.98% | 55.99% | 44 |
+| MiniLM + BM25, RRF (previous best) | 0.7183 | 0.3495 | 0.3593 | 72.28% | 63.62% | 72 |
+| bge-small int8 + BM25, relative 0.6 (`fast`) | 0.7388 | 0.3619 | 0.3946 | 75.85% | 58.58% | 56 |
+| arctic-embed-m int8 + BM25, relative 0.6 (`hybrid`) | **0.7443** | **0.3664** | **0.3947** | **76.11%** | **63.72%** | 70 |
+| `hybrid` + gte-reranker, top 20 (`rerank`) | **0.7559** | **0.3737** | **0.4415** | **79.42%** | **64.64%** | 3,165 |
+
+`hybrid` is the only first-stage route that beat the previous best on all five; its CUAD gain (+0.1 point) is within noise, so read it as "no legal regression". `fast` wins BEIR and FinQA but loses 5 points of CUAD clause recall. `rerank` improves `hybrid` on all five, most on FiQA (+4.7 NDCG points) and FinQA (+3.3 recall points), at about 3 s per query on 4 cores. The MiniLM row reproduces the recorded 0.4 values on SciFact, FinQA and CUAD exactly.
+
+## What was measured and not adopted
+
+- **Encoders** (hybrid, RRF, SciFact / NFCorpus NDCG@10): bge-small fp32 0.7306 / 0.3627, arctic-embed-s 0.7349 / 0.3531, gte-modernbert int8 0.7408 / 0.3564, nomic-embed-v1.5 int8 0.7269 / 0.3552. arctic-embed-s int8 had the best CUAD recall (65.14%) but fell below the old route on NFCorpus (0.3447). arctic-embed-m-v2 and EmbeddingGemma runs hit the 2-hour job limit and were not measured.
+- **Fusion**: relative-score fusion beat RRF at dense weight 0.6 on SciFact and FiQA (+4.1 points on FiQA for bge-small, where BM25 is weak) and tied on NFCorpus (0.3619 vs 0.3627). Weights 0.3 to 0.8 are in `fusion.jsonl` and `domain-0.7/sweep.jsonl`. Library defaults keep unweighted RRF; the presets carry the tuned values.
+- **Rerankers** over the bge-small hybrid route, top 20 (SciFact / NFCorpus): jina-reranker-v1-turbo fp32 0.7193 / 0.3565, mxbai-rerank-xsmall fp32 0.7069 / 0.3575, ms-marco MiniLM 0.6806 / 0.3619, mxbai-rerank-base int8 0.6653 / 0.3392. All lowered NDCG. gte-reranker's published int8 export lost most of its gain, and local per-channel int8 (all ops: 0.7159; MatMul only: 0.7341) fell below no reranking, so it runs fp32. At top 10 it adds less (0.7555 / 0.3666) for 1.9 s.
+- **ColBERT-small with cached tokens** on the `fast` route: 0.7397 / 0.3716 at 40 ms per query, but the token cache took 428 s and about 600 MB for SciFact alone. It stays an explicit option.
+- **Lexical query shape**: running FTS5 ranking before the joins gave identical results at the same speed (43.5 vs 42.4 ms); BM25 scoring itself is the cost.
+
+## Speed
+
+| Change | Before | After |
+| --- | ---: | ---: |
+| SciFact ingest, bge-small (fp32, 32-chunk window, 4-thread session → int8, 256-chunk window, concurrent 1-thread sessions) | 660 s | 118 s |
+| Encoder throughput, bge-small int8, 384 chunks (one 4-thread session → four 1-thread sessions) | 61 chunks/s | 81 chunks/s |
+| Query encoding, ArcticM (1-thread → 4-thread non-spinning session) | 15.5 ms | 8.5 ms |
+| FiQA dense scan, 82,740 × 768, cached (einsum → BLAS then exact rescoring) | 32 ms | 6.3 ms |
+| FiQA dense query over the old 64 MiB default (streamed → 512 MiB cached) | 356 ms | 6.3 ms |
+| FiQA hybrid query after query encoding (spinning → non-spinning threads) | 87 ms | 56 ms |
+| 48 PDFs × 20 pages, lexical ingest (`scripts/benchmark_pdf_ingest.py`, serial → parallel parsing) | 10.9 s | 2.8 s |
+
+Cached and streamed dense queries returned identical ids and scores on 40 FiQA queries. The core test suite and the `RAG_TEST_MODELS=1` model tests pass on Python 3.13.
+
+## Reproduce
+
+```bash
+pip install -e '.[models]'
+python scripts/prepare_beir.py fiqa /tmp/beir/fiqa.json
+python scripts/benchmark_beir.py /tmp/beir/fiqa.json --work /tmp/beir/work --embedder arctic-m-v1.5-q \
+  --mode hybrid --option fusion='"relative"' --option dense_weight=0.6 --reranker gte-reranker --rerank-candidates 20
+python scripts/prepare_finqa.py /tmp/finqa.json
+rag-pipeline --preset rerank evaluate /tmp/finqa.json -k 5 --repeats 1
+```
+
 # Validation — 0.6.1
 
 142 tests pass with actual pinned model assets on Python 3.10 and 3.12. Ordinary dense/hybrid encoding allows concurrent publication and complete WAL truncation; search returns the latest scoped evidence, rejects incompatible model replacement and preserves explicit caller-owned snapshots. On the static 98-question FinQA row proxy, complete Hit dictionaries (including scores, context and source revisions) are identical to merged 0.6; historical 0.5 rankings also match. This is a concurrency fix, not an answer-accuracy gain. [Regression artifact](../benchmarks/query-snapshot-0.6.1.json).

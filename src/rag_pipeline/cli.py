@@ -8,11 +8,32 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
+from . import domains
 from .answers import Operand, answer, calculate
+from .capabilities import probe
+from .components import PROFILES, resolve
 from .configuration import load_config, provider
 from .evaluation import evaluate
 from .index import Index
+from .presets import PRESETS
+from .presets import config as preset_config
 from .reasoning import reason
+
+
+def _enricher(config):
+    """Chunk-context writer from the configured chat stage (plain text replies)."""
+    from .enrich import ChatEnricher
+
+    spec = config.get("generation")
+    if spec is None:
+        raise ValueError(
+            "--enrich needs a chat model (--profile with one, or --config)"
+        )
+    spec = {**spec, "options": dict(spec.get("options", {}))}
+    if spec.get("kind") == "openai":
+        spec["options"]["json_mode"] = False
+    identity = spec["options"].get("model") or spec.get("factory")
+    return ChatEnricher(provider(spec, "generation"), model=identity)
 
 
 def main() -> int:
@@ -22,6 +43,23 @@ def main() -> int:
     )
     parser.add_argument(
         "--config", type=Path, help="Explicit JSON pipeline/provider configuration."
+    )
+    parser.add_argument(
+        "--domain",
+        default="general",
+        choices=sorted(domains.registry()),
+        help="Domain pack: search defaults, answer guidance, local-only rules.",
+    )
+    parser.add_argument(
+        "--preset",
+        choices=sorted(PRESETS),
+        help="Named measured stack; --config sections override its sections.",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=["auto", *sorted(PROFILES)],
+        help="Resolve the best runnable component per stage for this machine; "
+        "see `doctor`. An existing index keeps the encoder it was built with.",
     )
     parser.add_argument(
         "--index", type=Path, default=Path("processed_data/index.sqlite")
@@ -66,14 +104,27 @@ def main() -> int:
     parser.add_argument(
         "--vector-cache-mib",
         type=int,
-        default=64,
-        help="Memory budget for repeated unfiltered dense queries; 0 streams all vectors.",
+        default=512,
+        help="Memory budget for the in-memory dense matrix; 0 streams all vectors.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     ingest = sub.add_parser(
         "ingest", help="Atomically synchronize a complete source directory."
     )
     ingest.add_argument("directory", type=Path)
+    ingest.add_argument(
+        "--parser",
+        choices=["pdfium", "docling"],
+        default="pdfium",
+        help="PDF extractor: pdfium (fast) or docling (tables and headings, "
+        "needs the docling package, about a page a second on CPU).",
+    )
+    ingest.add_argument(
+        "--enrich",
+        action="store_true",
+        help="Have the configured chat model write a context sentence per chunk "
+        "(cached beside the index); one model call per new chunk.",
+    )
     ingest.add_argument("--size", type=int, default=900)
     ingest.add_argument("--overlap", type=int, default=100)
     ingest.add_argument(
@@ -91,6 +142,12 @@ def main() -> int:
         )
         query.add_argument("--match", choices=["all", "any"], default=None)
         query.add_argument(
+            "--as-of",
+            default=None,
+            help="Point in time (ISO date/datetime): only documents with metadata "
+            "published on or before it.",
+        )
+        query.add_argument(
             "--distinct-documents",
             action="store_true",
             default=None,
@@ -105,6 +162,13 @@ def main() -> int:
                 action="store_true",
                 help="Use the configured generation provider; default returns evidence.",
             )
+            query.add_argument(
+                "--agent",
+                action="store_true",
+                help="Let the configured chat model search, browse and read in "
+                "several steps before answering (implies --generate).",
+            )
+            query.add_argument("--max-steps", type=int, default=12)
         if name == "reason":
             query.add_argument("--max-attempts", type=int, default=1)
             query.add_argument(
@@ -126,6 +190,26 @@ def main() -> int:
                 help="JSON list of {source_id, quote, value, unit}.",
             )
     sub.add_parser("status")
+    sub.add_parser(
+        "doctor",
+        help="Print detected capabilities and the pipeline --profile resolves to.",
+    )
+    serve_parser = sub.add_parser(
+        "serve",
+        help="HTTP API with warm models; tenants and keys from RAG_API_KEYS.",
+    )
+    serve_parser.add_argument(
+        "--root", type=Path, default=Path("processed_data/tenants")
+    )
+    serve_parser.add_argument("--host", default="127.0.0.1")
+    serve_parser.add_argument("--port", type=int, default=8080)
+    serve_parser.add_argument(
+        "--postgres",
+        metavar="DSN",
+        help="Store tenants in Postgres with row-level security (run "
+        "rag_pipeline.pg_store.install once); default is one SQLite file each.",
+    )
+    sub.add_parser("mcp", help="MCP server over stdio for agents (needs [mcp] extra).")
     sub.add_parser(
         "prepare-reranker",
         help="Explicitly encode passage tokens once for ColBERT candidate reranking.",
@@ -149,8 +233,39 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        config = load_config(args.config) if args.config else {}
-        search = dict(config.get("search", {}))
+        if args.preset and args.profile:
+            raise ValueError("Use --preset or --profile, not both")
+        plan = None
+        domain = domains.get(args.domain)
+        # A local-only domain (healthcare) keeps every stage on this machine
+        # unless the operator explicitly allows the network.
+        network = (
+            False
+            if domain.local_only and os.environ.get("RAG_ALLOW_NETWORK") != "1"
+            else None
+        )
+        if args.profile or args.command == "doctor":
+            caps = probe(network=network)
+            pin = None
+            if args.command != "doctor" and args.index.is_file():
+                with Index(args.index) as existing:
+                    recorded = existing.status()["plan"]
+                if recorded:
+                    pin = {"encoder": recorded["stages"]["encoder"]["use"]}
+            plan = resolve(args.profile or "auto", caps, pin=pin)
+            if args.command == "doctor":
+                print(
+                    json.dumps(
+                        {"capabilities": caps.to_dict(), "plan": plan.summary()},
+                        indent=2,
+                    )
+                )
+                return 0
+        config = (
+            plan.config() if plan else preset_config(args.preset) if args.preset else {}
+        )
+        config.update(load_config(args.config) if args.config else {})
+        search = {**domain.search, **config.get("search", {})}
         for key, default in {
             "k": 5,
             "mode": "lexical",
@@ -196,7 +311,16 @@ def main() -> int:
         if (
             (args.rerank or args.reranker or "reranker" in config)
             and args.command
-            in {"search", "ask", "calculate", "reason", "evaluate", "prepare-reranker"}
+            in {
+                "search",
+                "ask",
+                "calculate",
+                "reason",
+                "evaluate",
+                "prepare-reranker",
+                "serve",
+                "mcp",
+            }
             or args.command == "prepare-reranker"
         ):
             spec = (
@@ -207,10 +331,42 @@ def main() -> int:
             if spec is None:
                 raise ValueError("Reranking requires an explicit provider")
             reranker = provider(spec, "reranker")
-        if args.command == "reason" or getattr(args, "generate", False):
+        if (
+            args.command == "reason"
+            or getattr(args, "generate", False)
+            or getattr(args, "agent", False)
+        ):
             if "generation" not in config:
                 raise ValueError("Generation requires an explicit provider in --config")
             generator = provider(config["generation"], "generation")
+        elif args.command == "serve" and "generation" in config:
+            generator = provider(config["generation"], "generation")
+        if args.command == "serve":
+            from .server import Engine, parse_keys, serve
+
+            engine = Engine(
+                args.root,
+                parse_keys(os.environ.get("RAG_API_KEYS", "")),
+                embedder=embedder,
+                reranker=reranker,
+                generator=generator,
+                search={k: v for k, v in search.items() if k != "k"},
+                plan=plan.summary() if plan else None,
+                postgres=args.postgres,
+            )
+            server = serve(engine, args.host, args.port)
+            print(
+                json.dumps({"serving": f"http://{args.host}:{server.server_port}"}),
+                flush=True,
+            )
+            server.serve_forever()
+            return 0
+        if args.command == "mcp":
+            from .mcp_server import build
+
+            with Index(args.index, embedder, reranker, shared_threads=True) as index:
+                build(index, {k: v for k, v in search.items() if k != "k"}).run("stdio")
+            return 0
         if (
             args.command in {"search", "ask", "calculate", "reason", "evaluate"}
             and args.mode in {"dense", "hybrid"}
@@ -256,6 +412,9 @@ def main() -> int:
                         size=args.size,
                         overlap=args.overlap,
                         contextual=args.contextual,
+                        plan=plan.summary() if plan else None,
+                        parser=args.parser,
+                        enricher=_enricher(config) if args.enrich else None,
                     )
                 elif args.command == "status":
                     result = index.status()
@@ -276,6 +435,8 @@ def main() -> int:
                         match=args.match,
                         distinct_documents=args.distinct_documents,
                     )
+                    if args.as_of:
+                        opts["as_of"] = args.as_of
                     if args.command == "search":
                         result = [
                             hit.to_dict() for hit in index.search(args.question, **opts)
@@ -298,6 +459,30 @@ def main() -> int:
                                 **opts,
                             )
                         )
+                    elif args.command == "ask" and args.agent:
+                        from .navigation import Navigation
+
+                        session = Navigation(
+                            index,
+                            filters=opts.pop("filters"),
+                            max_calls=args.max_steps,
+                            search={
+                                k: v
+                                for k, v in opts.items()
+                                if k not in {"k", "distinct_documents"}
+                            },
+                        )
+                        result = asdict(
+                            session.answer(
+                                args.question,
+                                plan=generator,
+                                generate=generator,
+                                max_evidence_chars=config.get("answer", {}).get(
+                                    "max_evidence_chars", 12000
+                                ),
+                                guidance=domain.guidance,
+                            )
+                        ) | {"trace": session.trace}
                     elif args.command == "ask":
                         result = asdict(
                             answer(
@@ -311,6 +496,7 @@ def main() -> int:
                                     "max_evidence_chars", 12000
                                 ),
                                 generate=generator,
+                                guidance=domain.guidance,
                                 **opts,
                             )
                         )

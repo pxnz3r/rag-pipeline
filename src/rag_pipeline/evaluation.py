@@ -65,7 +65,8 @@ def evaluate(
     split=None,
     reranker=None,
     contextual=False,
-    vector_cache_bytes=64 * 1024 * 1024,
+    enricher=None,
+    vector_cache_bytes=512 * 1024 * 1024,
     cache_reranker=False,
     distinct_documents=False,
     search_options=None,
@@ -84,6 +85,9 @@ def evaluate(
         "context_chars",
         "diversify",
         "match",
+        "fusion",
+        "dense_weight",
+        "rerank_candidates",
     }:
         raise ValueError("Unknown evaluation search option")
     data = json.loads(Path(dataset).read_text(encoding="utf-8"))
@@ -125,7 +129,7 @@ def evaluate(
             vector_cache_bytes=vector_cache_bytes,
         ) as index:
             started = time.perf_counter()
-            stats = index.ingest(corpus, contextual=contextual)
+            stats = index.ingest(corpus, contextual=contextual, enricher=enricher)
             index_seconds = time.perf_counter() - started
             reranker_index_seconds = 0.0
             token_cache = None
@@ -187,6 +191,7 @@ def evaluate(
                 if mode == "hybrid" and embedder is None
                 else mode,
                 "contextual": contextual,
+                "enrichment": getattr(enricher, "signature", None),
                 "distinct_documents": distinct_documents,
                 "search_options": options,
                 "vector_cache_bytes": vector_cache_bytes,
@@ -197,7 +202,14 @@ def evaluate(
                 "split": split,
                 "documents": len(docs),
                 "chunks": stats["chunks"],
-                "retrieval": evaluate_rankings(rankings, qrels, k) if qrels else None,
+                "retrieval": evaluate_rankings(
+                    rankings,
+                    qrels,
+                    k,
+                    {q["id"]: q["grades"] for q in queries if q.get("grades")},
+                )
+                if qrels
+                else None,
                 "span_retrieval": {
                     "queries": len(spans),
                     **{
