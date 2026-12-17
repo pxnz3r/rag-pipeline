@@ -34,7 +34,9 @@ Most RAG stacks split state across a vector DB, a document store and a cache, th
 | **Heading context** | `--contextual` carries Markdown heading hierarchies into indexing and enables document navigation. |
 | **Grounded numbers** | `reason` runs source-bound quantitative programs with execution traces. |
 | **No hidden models** | No model or vendor is selected by default. No PyTorch, pickle caches or remote model code. |
-| **Many formats** | PDF, TXT, Markdown, CSV, JSON/JSONL, Python and SQL. |
+| **Many formats** | PDF, TXT, Markdown, CSV, JSON/JSONL, Python and SQL. PDFs parse with PDFium; `--parser docling` adds Markdown tables and headings. |
+| **Profiles** | `--profile auto\|laptop\|workstation\|server` picks the best runnable component per stage on this machine; `doctor` shows the plan. Opt-in, never a default. |
+| **Agents and serving** | `ask --agent` lets a configured chat model search, read and calculate before answering. `serve` is an HTTP API with one index per tenant (SQLite, or Postgres with row-level security); `mcp` exposes read-only tools to agents. |
 
 ## Quickstart
 
@@ -142,7 +144,7 @@ Measured on independent FinQA row judgments, CUAD legal character spans, the ful
 
 | Doc | What's in it |
 |---|---|
-| [CLI](docs/CLI.md) | Every command and flag |
+| [CLI](docs/CLI.md) | Every command and flag, profiles, domains, serving |
 | [Python API](docs/API.md) | `Index`, `answer`, `calculate`, `reason`, `Navigation` |
 | [Configuration](docs/CONFIGURATION.md) | Model servers, ONNX graphs, factories, migration |
 | [Architecture](docs/ARCHITECTURE.md) | Storage, transactions, retrieval flow |

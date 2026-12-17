@@ -19,9 +19,11 @@ rag-pipeline --profile auto mcp     # stdio MCP server for agents
 | --- | --- |
 | `doctor` | Capabilities (CPUs, RAM, ONNX execution providers, keys present, settings, network) and the resolved plan |
 | `ingest --parser pdfium\|docling` | PDF extractor; part of the index signature, so switching rebuilds |
+| `ingest --enrich` | The configured chat model writes one context sentence per new chunk, cached beside the index; one model call per new chunk. The sentence is search context only, never cited text ([measurements](TESTING.md#llm-chunk-context---enrich)) |
 | `ask --agent [--max-steps 12]` | The chat model searches, reads sections, walks headings, extracts legal citations and calculates before answering; malformed steps are reported back to it; the trace is returned |
 | `--as-of DATE` on queries | Only documents whose `published` metadata (ISO date or datetime) is on or before it; undated documents are excluded |
 | `serve [--root DIR --host 127.0.0.1 --port 8080]` | HTTP JSON API (`/v1/status`, `/v1/search`, `/v1/ask`, admin `/v1/ingest`); one index per tenant; append-only `audit.jsonl` |
+| `serve --postgres DSN` | Store tenants in Postgres with row-level security and pgvector instead of one SQLite file each; run `rag_pipeline.pg_store.install` once first (`[postgres]` extra) |
 | `mcp` | Model Context Protocol server over stdio with read-only `search`, `list_documents`, `outline`, `read` tools (`[mcp]` extra) |
 
 Settings read from the environment: hosted keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `VOYAGE_API_KEY`, `COHERE_API_KEY`, `ZEROENTROPY_API_KEY`), model names for chat routes without a fixed default (`RAG_OPENAI_MODEL`, `RAG_GEMINI_MODEL`), llama-server endpoints and models (`RAG_LLAMA_SERVER`, `RAG_LLAMA_MODEL`, `RAG_LLAMA_EMBED_SERVER`, `RAG_LLAMA_EMBED_MODEL`, `RAG_LLAMA_RERANK_SERVER`, `RAG_LLAMA_RERANK_MODEL`), `RAG_ALLOW_NETWORK`, and `RAG_API_KEYS` for `serve` (`tenant:key[:admin],...`).
